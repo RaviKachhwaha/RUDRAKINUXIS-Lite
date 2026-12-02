@@ -89,3 +89,4 @@ I have attached a simple firmware to start with prebuild firmware available in t
 LCSC & DigiKey BOM for the components on board is [here](https://github.com/RaviKachhwaha/RUDRAKINUXIS-Lite/blob/main/components_bom.csv)
 
 !!Thanks to ALL!!
+
