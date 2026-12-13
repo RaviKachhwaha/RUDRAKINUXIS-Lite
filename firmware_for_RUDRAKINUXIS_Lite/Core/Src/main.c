@@ -27,6 +27,35 @@
 /* Private timing variables */
 static uint32_t s_last_can_tx_tick = 0U;
 
+static uint8_t BuildCANStatusFlags(void) {
+  uint8_t status_flags = 0U;
+  if (g_foc.is_armed)
+    status_flags |= CAN_STATUS_ARMED_BIT;
+  if (g_foc.state == FOC_STATE_CLOSED_LOOP)
+    status_flags |= CAN_STATUS_CLOSED_LOOP_BIT;
+  if (g_safety.active_faults != 0U)
+    status_flags |= CAN_STATUS_FAULT_BIT;
+  if (g_safety.active_faults & FAULT_FLAG_SW_OCP)
+    status_flags |= CAN_STATUS_OCP_BIT;
+  if (g_safety.active_faults & FAULT_FLAG_OVP)
+    status_flags |= CAN_STATUS_OVP_BIT;
+  if (g_safety.active_faults & FAULT_FLAG_UVLO)
+    status_flags |= CAN_STATUS_UVLO_BIT;
+  if (g_safety.active_faults & FAULT_FLAG_OTP)
+    status_flags |= CAN_STATUS_OTP_BIT;
+  if (g_safety.active_faults & FAULT_FLAG_ROTOR_LOCK)
+    status_flags |= CAN_STATUS_STALL_BIT;
+  return status_flags;
+}
+
+static void OnCANActivityCallback(uint32_t id, const uint8_t *data,
+                                  uint8_t len) {
+  (void)id;
+  (void)data;
+  (void)len;
+  Safety_LED_TriggerPulse(SAFETY_LED_GREEN, SAFETY_LED_MODE_BLINK_FAST, 120U);
+}
+
 /**
  * @brief  The application entry point.
  * @retval int
@@ -64,6 +93,7 @@ int main(void) {
   FOC_Core_Init(&g_foc);
   DShot_Decoder_Init();
   CANFD_Init();
+  CANFD_InstallCallbacks(OnCANActivityCallback, NULL, NULL);
   Telemetry_CLI_Init();
 
   /* Welcome Banner over Serial CLI */
@@ -80,6 +110,9 @@ int main(void) {
      *    Processes DMA pulse captures and decodes 16-bit DShot frames.
      */
     if (DShot_Decoder_Process()) {
+      Safety_LED_TriggerPulse(SAFETY_LED_GREEN, SAFETY_LED_MODE_BLINK_FAST,
+                              100U);
+
       if (g_dshot.normalized_throttle > 0.01f) {
         /* Automatically arm if valid positive throttle is received */
         if (!g_foc.is_armed && (g_foc.state == FOC_STATE_DISARMED)) {
@@ -96,8 +129,8 @@ int main(void) {
     }
 
     /*
-     * B. CAN FD / DroneCAN Actuator Command Reception:
-     *    Processes throttle frames from external flight computer.
+     * B. CAN FD / DroneCAN Actuator Command Reception & Async Polling:
+     *    Processes throttle/config frames, flushes TX FIFO, and checks Bus-Off.
      */
     if (CANFD_Process_Rx()) {
       if (g_can.arm_commanded && !g_foc.is_armed &&
@@ -113,6 +146,20 @@ int main(void) {
       }
     }
 
+    if (g_can.config_clear_faults_req) {
+      g_can.config_clear_faults_req = false;
+      if (!g_foc.is_armed) {
+        (void)Safety_ClearFaults();
+      }
+    }
+
+    if (g_can.config_telemetry_req) {
+      g_can.config_telemetry_req = false;
+      (void)CANFD_TransmitTelemetry(
+          g_foc.v_bus, g_foc.i_dq.q, g_foc.smo.rpm_mech,
+          g_safety.measured_temp_c, BuildCANStatusFlags());
+    }
+
     /*
      * C. Periodic CAN FD Telemetry Broadcast (50 Hz / 20 ms):
      *    Streams voltage, current, mechanical RPM, board temperature, and
@@ -122,27 +169,12 @@ int main(void) {
     if ((now - s_last_can_tx_tick) >= 20U) {
       s_last_can_tx_tick = now;
 
-      uint8_t status_flags = 0U;
-      if (g_foc.is_armed)
-        status_flags |= CAN_STATUS_ARMED_BIT;
-      if (g_foc.state == FOC_STATE_CLOSED_LOOP)
-        status_flags |= CAN_STATUS_CLOSED_LOOP_BIT;
-      if (g_safety.active_faults != 0U)
-        status_flags |= CAN_STATUS_FAULT_BIT;
-      if (g_safety.active_faults & FAULT_FLAG_SW_OCP)
-        status_flags |= CAN_STATUS_OCP_BIT;
-      if (g_safety.active_faults & FAULT_FLAG_OVP)
-        status_flags |= CAN_STATUS_OVP_BIT;
-      if (g_safety.active_faults & FAULT_FLAG_UVLO)
-        status_flags |= CAN_STATUS_UVLO_BIT;
-      if (g_safety.active_faults & FAULT_FLAG_OTP)
-        status_flags |= CAN_STATUS_OTP_BIT;
-      if (g_safety.active_faults & FAULT_FLAG_ROTOR_LOCK)
-        status_flags |= CAN_STATUS_STALL_BIT;
-
       CANFD_TransmitTelemetry(g_foc.v_bus, g_foc.i_dq.q, g_foc.smo.rpm_mech,
-                              g_safety.measured_temp_c, status_flags);
+                              g_safety.measured_temp_c, BuildCANStatusFlags());
     }
+
+    /* Drain software CAN TX ring buffer & handle Bus-Off/error monitoring */
+    CANFD_Poll();
 
     /*
      * D. Serial Telemetry Streaming & Interactive CLI:

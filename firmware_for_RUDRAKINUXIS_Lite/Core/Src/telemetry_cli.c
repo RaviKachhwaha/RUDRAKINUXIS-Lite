@@ -16,6 +16,7 @@
 #include "telemetry_cli.h"
 #include "board_config.h"
 #include "bootloader_jump.h"
+#include "canfd_interface.h"
 #include "foc_core.h"
 #include "safety_supervisor.h"
 #include <stdarg.h>
@@ -78,6 +79,9 @@ bool Telemetry_CLI_Printf(const char *format, ...) {
   if (len <= 0) {
     return false;
   }
+  if ((size_t)len >= sizeof(g_cli.tx_buffer)) {
+    len = (int)(sizeof(g_cli.tx_buffer) - 1U);
+  }
 
   /* Configure and trigger DMA transfer */
   LL_DMA_DisableChannel(DMA1, LL_DMA_CHANNEL_2);
@@ -124,6 +128,10 @@ static void Telemetry_CLI_Execute_Command(const char *cmd) {
         "SET_IQ <val>   - Set commanded Iq current in Amperes\r\n"
         "CLEAR          - Clear latching safety faults\r\n"
         "STREAM <0|1>   - Toggle SimpleFOC telemetry stream\r\n"
+        "CAN_STATS      - Print CAN FD stats, errors & queue\r\n"
+        "CAN_TEST       - Run CAN FD internal loopback self-test\r\n"
+        "CAN_MODE <0|1> - Set CAN mode (0=Normal, 1=ListenOnly)\r\n"
+        "CAN_RATE <0-4> - Set CAN bitrate (0=1M/5M .. 4=500k)\r\n"
         "REBOOT_BL      - Jump to ST Factory ROM Bootloader\r\n"
         "======================================\r\n");
   } else if (strcmp(cmd, "STATUS") == 0) {
@@ -164,12 +172,89 @@ static void Telemetry_CLI_Execute_Command(const char *cmd) {
                          "Temp:        %.1f C\r\n"
                          "Fault Flags: 0x%04X\r\n"
                          "ISR Time:    %.2f us (Max: %lu cycles)\r\n"
+                         "CAN FD:      %s (%s) RX=%lu TX=%lu Err=%lu/%lu\r\n"
+                         "Uptime us:   %lu\r\n"
                          "---------------------\r\n",
                          state_str, g_foc.v_bus, g_foc.i_dq.q,
                          g_foc.target_iq_a, g_foc.i_dq.d, g_foc.smo.rpm_mech,
                          g_foc.smo.rpm_elec, g_safety.measured_temp_c,
                          (unsigned int)g_safety.active_faults,
-                         g_foc.isr_duration_us, g_foc.isr_cycles_max);
+                         g_foc.isr_duration_us,
+                         (unsigned long)g_foc.isr_cycles_max,
+                         CANFD_GetModeName(g_can.op_mode),
+                         CANFD_GetBitratePresetName(g_can.bitrate_preset),
+                         (unsigned long)g_can.stats.rx_msgs,
+                         (unsigned long)g_can.stats.tx_msgs,
+                         (unsigned long)g_can.stats.rx_errs,
+                         (unsigned long)g_can.stats.tx_errs,
+                         (unsigned long)Timestamp_GetMicroseconds());
+  } else if (strcmp(cmd, "CAN_STATS") == 0) {
+    Telemetry_CLI_Printf(
+        "\r\n--- CAN FD DIAGNOSTICS ---\r\n"
+        "Online:      %s | Mode: %s | Rate: %s\r\n"
+        "TX Msgs:     %lu | TX Errs: %lu | TX Ovfs: %lu | Q: %u/%u\r\n"
+        "RX Msgs:     %lu | RX Errs: %lu | RX Ovfs: %lu\r\n"
+        "TEC / REC:   %u / %u | LEC: %u (Data: %u)\r\n"
+        "Bus-Off:     %s (Events: %lu, Recoveries: %lu)\r\n"
+        "Warn/Pass:   %s / %s (Events: %lu / %lu)\r\n"
+        "--------------------------\r\n",
+        g_can.is_online ? "YES" : "NO",
+        CANFD_GetModeName(g_can.op_mode),
+        CANFD_GetBitratePresetName(g_can.bitrate_preset),
+        (unsigned long)g_can.stats.tx_msgs,
+        (unsigned long)g_can.stats.tx_errs,
+        (unsigned long)g_can.stats.tx_ovfs,
+        (unsigned int)CANFD_GetTxQueueCount(),
+        (unsigned int)CANFD_TX_FIFO_SIZE,
+        (unsigned long)g_can.stats.rx_msgs,
+        (unsigned long)g_can.stats.rx_errs,
+        (unsigned long)g_can.stats.rx_ovfs,
+        (unsigned int)g_can.stats.last_tec,
+        (unsigned int)g_can.stats.last_rec,
+        (unsigned int)g_can.stats.last_lec,
+        (unsigned int)g_can.stats.last_data_lec,
+        g_can.stats.bus_off_active ? "ACTIVE" : "OK",
+        (unsigned long)g_can.stats.bus_off_events,
+        (unsigned long)g_can.stats.bus_off_recoveries,
+        g_can.stats.error_warning_active ? "YES" : "NO",
+        g_can.stats.error_passive_active ? "YES" : "NO",
+        (unsigned long)g_can.stats.error_warning_events,
+        (unsigned long)g_can.stats.error_passive_events);
+  } else if (strcmp(cmd, "CAN_TEST") == 0) {
+    if (g_foc.is_armed) {
+      Telemetry_CLI_Printf("Disarm ESC before running CAN_TEST.\r\n");
+    } else if (CANFD_RunLoopbackSelfTest()) {
+      Safety_LED_TriggerPulse(SAFETY_LED_GREEN, SAFETY_LED_MODE_BLINK_FAST, 250U);
+      Telemetry_CLI_Printf("CAN FD Internal Loopback Self-Test: PASS\r\n");
+    } else {
+      Safety_LED_TriggerPulse(SAFETY_LED_BLUE, SAFETY_LED_MODE_BLINK_FAST, 500U);
+      Telemetry_CLI_Printf("CAN FD Internal Loopback Self-Test: FAIL\r\n");
+    }
+  } else if (strncmp(cmd, "CAN_MODE ", 9) == 0) {
+    if (g_foc.is_armed) {
+      Telemetry_CLI_Printf("Disarm ESC before changing CAN mode.\r\n");
+    } else {
+      int m = atoi(&cmd[9]);
+      canfd_op_mode_t mode = (m == 1) ? CANFD_OP_MODE_LISTEN_ONLY : CANFD_OP_MODE_NORMAL;
+      if (CANFD_SetMode(mode) == HAL_OK) {
+        Telemetry_CLI_Printf("CAN mode set to %s\r\n", CANFD_GetModeName(mode));
+      } else {
+        Telemetry_CLI_Printf("Failed to switch CAN mode.\r\n");
+      }
+    }
+  } else if (strncmp(cmd, "CAN_RATE ", 9) == 0) {
+    if (g_foc.is_armed) {
+      Telemetry_CLI_Printf("Disarm ESC before changing CAN bitrate.\r\n");
+    } else {
+      int r = atoi(&cmd[9]);
+      if ((r >= 0) && (r < (int)CANFD_BITRATE_PRESET_COUNT) &&
+          (CANFD_SetBitratePreset((canfd_bitrate_preset_t)r) == HAL_OK)) {
+        Telemetry_CLI_Printf("CAN bitrate preset set to %s\r\n",
+                             CANFD_GetBitratePresetName((canfd_bitrate_preset_t)r));
+      } else {
+        Telemetry_CLI_Printf("Invalid preset (0..4) or FDCAN init failed.\r\n");
+      }
+    }
   } else if (strcmp(cmd, "ARM") == 0) {
     FOC_Core_Arm(&g_foc);
     Telemetry_CLI_Printf("ESC ARMED\r\n");

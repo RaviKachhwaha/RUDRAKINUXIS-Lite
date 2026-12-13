@@ -14,13 +14,108 @@
   */
 
 #include "safety_supervisor.h"
+#ifndef UNIT_TEST_HOST
 #include "board_config.h"
 #include "foc_core.h"
 #include "dshot_decoder.h"
 #include "canfd_interface.h"
+#endif
 
 /* Global Safety Supervisor Instance */
 safety_supervisor_t g_safety;
+
+static void Safety_LED_ApplyOutput(safety_led_channel_t channel, bool on)
+{
+    if (channel == SAFETY_LED_GREEN)
+    {
+        if (on)
+        {
+            LED1_GREEN_ON();
+        }
+        else
+        {
+            LED1_GREEN_OFF();
+        }
+    }
+    else if (channel == SAFETY_LED_BLUE)
+    {
+        if (on)
+        {
+            LED2_BLUE_ON();
+        }
+        else
+        {
+            LED2_BLUE_OFF();
+        }
+    }
+}
+
+void Safety_LED_SetBaseMode(safety_led_channel_t channel, safety_led_mode_t mode)
+{
+    if (channel >= SAFETY_LED_COUNT)
+    {
+        return;
+    }
+    g_safety.leds[channel].base_mode = mode;
+}
+
+void Safety_LED_TriggerPulse(safety_led_channel_t channel,
+                             safety_led_mode_t mode,
+                             uint32_t duration_ms)
+{
+    if ((channel >= SAFETY_LED_COUNT) || (duration_ms == 0U))
+    {
+        return;
+    }
+    g_safety.leds[channel].pulse_mode         = mode;
+    g_safety.leds[channel].pulse_remaining_ms = duration_ms;
+}
+
+void Safety_LED_Step_1kHz(void)
+{
+    for (uint8_t idx = 0U; idx < (uint8_t)SAFETY_LED_COUNT; idx++)
+    {
+        safety_led_state_t *led = &g_safety.leds[idx];
+        safety_led_mode_t active_mode = led->base_mode;
+
+        if (led->pulse_remaining_ms > 0U)
+        {
+            active_mode = led->pulse_mode;
+            led->pulse_remaining_ms--;
+        }
+
+        if (active_mode != led->last_active_mode)
+        {
+            led->phase_ms         = 0U;
+            led->last_active_mode = active_mode;
+        }
+
+        bool led_on = false;
+        switch (active_mode)
+        {
+            case SAFETY_LED_MODE_ON:
+                led_on = true;
+                break;
+            case SAFETY_LED_MODE_BLINK_FAST:
+                led_on = ((led->phase_ms % 100U) < 50U);
+                break;
+            case SAFETY_LED_MODE_BLINK_SLOW:
+                led_on = ((led->phase_ms % 500U) < 250U);
+                break;
+            case SAFETY_LED_MODE_HEARTBEAT:
+                led_on = (led->phase_ms < 50U);
+                break;
+            case SAFETY_LED_MODE_OFF:
+            default:
+                led_on = false;
+                break;
+        }
+
+        led->phase_ms = (uint16_t)((led->phase_ms + 1U) % 1000U);
+        led->is_on    = led_on;
+        Safety_LED_ApplyOutput((safety_led_channel_t)idx, led_on);
+    }
+}
 
 /**
   * @brief  Initializes the Safety Supervisor and clears fault states.
@@ -31,6 +126,8 @@ void Safety_Supervisor_Init(void)
     g_safety.active_faults            = FAULT_FLAG_NONE;
     g_safety.derated_current_limit_a  = CURRENT_MAX_PEAK_A;
     g_safety.last_valid_throttle_tick = HAL_GetTick();
+    g_safety.leds[SAFETY_LED_GREEN].base_mode = SAFETY_LED_MODE_ON;
+    g_safety.leds[SAFETY_LED_BLUE].base_mode  = SAFETY_LED_MODE_HEARTBEAT;
 }
 
 /**
@@ -227,46 +324,30 @@ void Safety_Supervisor_Task_1kHz(void)
     }
 
     /*
-     * 9. Status LED Animations:
-     *    LED1 (Green): Solid when 3.3V rail & supervisor are healthy.
+     * 9. Non-Blocking Status & Activity LED State Machine:
+     *    LED1 (Green): Solid ON when healthy; brief fast blink pulse on CAN/DShot activity.
      *    LED2 (Blue):
      *      - Active Fault: Rapid strobe (10 Hz).
      *      - Armed / Closed-Loop: Solid ON.
      *      - Disarmed: Gentle heartbeat (1 Hz, 50 ms flash).
      */
-    LED1_GREEN_ON();
-
-    g_safety.led_timer_ms = (g_safety.led_timer_ms + 1U) % 1000U;
+    Safety_LED_SetBaseMode(SAFETY_LED_GREEN, SAFETY_LED_MODE_ON);
 
     if (g_safety.active_faults != FAULT_FLAG_NONE)
     {
-        /* Fault condition: 10 Hz blink */
-        if ((g_safety.led_timer_ms % 100U) < 50U)
-        {
-            LED2_BLUE_ON();
-        }
-        else
-        {
-            LED2_BLUE_OFF();
-        }
+        Safety_LED_SetBaseMode(SAFETY_LED_BLUE, SAFETY_LED_MODE_BLINK_FAST);
     }
     else if (g_foc.is_armed)
     {
-        /* Armed: Solid ON */
-        LED2_BLUE_ON();
+        Safety_LED_SetBaseMode(SAFETY_LED_BLUE, SAFETY_LED_MODE_ON);
     }
     else
     {
-        /* Standby / Disarmed: 1 Hz heartbeat pulse */
-        if (g_safety.led_timer_ms < 50U)
-        {
-            LED2_BLUE_ON();
-        }
-        else
-        {
-            LED2_BLUE_OFF();
-        }
+        Safety_LED_SetBaseMode(SAFETY_LED_BLUE, SAFETY_LED_MODE_HEARTBEAT);
     }
+
+    g_safety.led_timer_ms = (g_safety.led_timer_ms + 1U) % 1000U;
+    Safety_LED_Step_1kHz();
 }
 
 /**

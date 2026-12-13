@@ -58,9 +58,29 @@ static inline void DWT_Init(void) {
 
 static inline uint32_t DWT_GetCycles(void) { return DWT->CYCCNT; }
 
-static inline uint32_t DWT_GetMicroseconds(void) {
-  /* 170 MHz system clock: 170 cycles = 1 microsecond */
+/**
+ * @brief  Reads a wrap-safe 32-bit microsecond timestamp from the chained
+ *         TIM4 (upper 16-bit):TIM3 (lower 16-bit) hardware counter when active,
+ *         falling back to DWT cycle division prior to timer initialization.
+ *         Wraps cleanly at 2^32 us (~71.58 minutes) so (t2 - t1) stays valid.
+ */
+static inline uint32_t Timestamp_GetMicroseconds(void) {
+  if ((TIM3->CR1 & TIM_CR1_CEN) != 0U) {
+    uint32_t tim_hi;
+    uint32_t tim_lo;
+    do {
+      tim_hi = TIM4->CNT;
+      tim_lo = TIM3->CNT;
+    } while (tim_hi != TIM4->CNT);
+    return (tim_hi << 16U) | tim_lo;
+  }
+
+  /* Fallback before Board_Timestamp_Init() runs (170 cycles = 1 us) */
   return (DWT->CYCCNT / 170U);
+}
+
+static inline uint32_t DWT_GetMicroseconds(void) {
+  return Timestamp_GetMicroseconds();
 }
 
 /* Exported macro ------------------------------------------------------------*/

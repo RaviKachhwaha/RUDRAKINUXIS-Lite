@@ -305,15 +305,15 @@ extern "C" {
  *         recovery, protecting the ESC against bricking if code halts or
  *         enters an unexpected state, and allows automatic reset post-flash.
  */
-#define SWD_SWDIO_PIN        LL_GPIO_PIN_13
-#define SWD_SWDIO_PORT       GPIOA
-#define SWD_SWDIO_AF         LL_GPIO_AF_0
+#define SWD_SWDIO_PIN LL_GPIO_PIN_13
+#define SWD_SWDIO_PORT GPIOA
+#define SWD_SWDIO_AF LL_GPIO_AF_0
 
-#define SWD_SWCLK_PIN        LL_GPIO_PIN_14
-#define SWD_SWCLK_PORT       GPIOA
-#define SWD_SWCLK_AF         LL_GPIO_AF_0
+#define SWD_SWCLK_PIN LL_GPIO_PIN_14
+#define SWD_SWCLK_PORT GPIOA
+#define SWD_SWCLK_AF LL_GPIO_AF_0
 
-#define SWD_NRST_PIN_NUMBER  (7U)  /* STM32G431CBU6 UFQFPN48 Pin 7 */
+#define SWD_NRST_PIN_NUMBER (7U) /* STM32G431CBU6 UFQFPN48 Pin 7 */
 
 /*============================================================================*/
 /*                      DMA BUFFER ALLOCATION SIZES                           */
@@ -394,6 +394,13 @@ void Board_USART1_Init(void);
  * @retval None
  */
 void Board_FDCAN1_Init(void);
+
+/**
+ * @brief  Initializes TIM3 (master 1 us tick) + TIM4 (slave upper 16 bits)
+ *         as a continuous 32-bit hardware microsecond timestamp counter.
+ * @retval None
+ */
+void Board_Timestamp_Init(void);
 
 /**
  * @brief  Initializes TIM2 and DMA for DShot300/600 packet capture.

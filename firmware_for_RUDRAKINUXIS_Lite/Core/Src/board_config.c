@@ -211,10 +211,11 @@ void Board_GPIO_Init(void) {
   LL_GPIO_Init(GPIOA, &gpio_init);
 
   /*--- 11. 5-Pin SWD Programming & Debug Interface (ST-Link V2 / V3) ---*/
-  /* SWDIO (PA13) and SWCLK (PA14) are preserved in their default AF0 (SWD) state.
-   * Pin 7 is hardware NRST (System Reset) with internal pull-up filter.
-   * Both PA13 and PA14 are strictly protected and never repurposed as standard GPIOs,
-   * guaranteeing reliable SWD flashing and full "Connect Under Reset" recovery. */
+  /* SWDIO (PA13) and SWCLK (PA14) are preserved in their default AF0 (SWD)
+   * state. Pin 7 is hardware NRST (System Reset) with internal pull-up filter.
+   * Both PA13 and PA14 are strictly protected and never repurposed as standard
+   * GPIOs, guaranteeing reliable SWD flashing and full "Connect Under Reset"
+   * recovery. */
 }
 
 /**
@@ -300,9 +301,12 @@ void Board_TIM1_PWM_Init(void) {
    */
   LL_TIM_SetTriggerOutput2(TIM1, LL_TIM_TRGO2_UPDATE);
 
-  /* Route external BKIN pin and internal Comparator COMP1 output to TIM1 BKIN for instant hardware cutoff */
-  LL_TIM_EnableBreakInputSource(TIM1, LL_TIM_BREAK_INPUT_BKIN, LL_TIM_BKIN_SOURCE_BKIN);
-  LL_TIM_EnableBreakInputSource(TIM1, LL_TIM_BREAK_INPUT_BKIN, LL_TIM_BKIN_SOURCE_BKCOMP1);
+  /* Route external BKIN pin and internal Comparator COMP1 output to TIM1 BKIN
+   * for instant hardware cutoff */
+  LL_TIM_EnableBreakInputSource(TIM1, LL_TIM_BREAK_INPUT_BKIN,
+                                LL_TIM_BKIN_SOURCE_BKIN);
+  LL_TIM_EnableBreakInputSource(TIM1, LL_TIM_BREAK_INPUT_BKIN,
+                                LL_TIM_BKIN_SOURCE_BKCOMP1);
 
   /* Generate an update event to force register transfer */
   LL_TIM_GenerateEvent_UPDATE(TIM1);
@@ -437,7 +441,8 @@ void Board_ADC_Dual_Init(void) {
   }
 
   /* Configure Dual ADC Common Mode: Injected Simultaneous Mode */
-  LL_ADC_SetMultimode(__LL_ADC_COMMON_INSTANCE(ADC1), LL_ADC_MULTI_DUAL_INJ_SIMULT);
+  LL_ADC_SetMultimode(__LL_ADC_COMMON_INSTANCE(ADC1),
+                      LL_ADC_MULTI_DUAL_INJ_SIMULT);
 
   /*
    * Configure ADC1 Injected Channel:
@@ -507,7 +512,8 @@ void Board_ADC_Dual_Init(void) {
           LL_DMA_PDATAALIGN_HALFWORD | LL_DMA_MDATAALIGN_HALFWORD |
           LL_DMA_PRIORITY_MEDIUM);
 
-  LL_DMA_SetPeriphAddress(DMA1, LL_DMA_CHANNEL_1, (uint32_t)(uintptr_t)&(ADC1->DR));
+  LL_DMA_SetPeriphAddress(DMA1, LL_DMA_CHANNEL_1,
+                          (uint32_t)(uintptr_t)&(ADC1->DR));
   LL_DMA_SetMemoryAddress(DMA1, LL_DMA_CHANNEL_1,
                           (uint32_t)(uintptr_t)g_adc_regular_buffer);
   LL_DMA_SetDataLength(DMA1, LL_DMA_CHANNEL_1, ADC_REGULAR_BUFFER_SIZE);
@@ -582,10 +588,56 @@ void Board_USART1_Init(void) {
  * @retval None
  */
 void Board_FDCAN1_Init(void) {
+  /* Select PCLK1 (170 MHz) as FDCAN kernel clock (hardware reset default is
+   * HSE) */
+  LL_RCC_SetFDCANClockSource(LL_RCC_FDCAN_CLKSOURCE_PCLK1);
+
   /* Enable FDCAN peripheral clock */
   LL_APB1_GRP1_EnableClock(LL_APB1_GRP1_PERIPH_FDCAN);
 
   /* FDCAN initialization is handled in canfd_interface.c via HAL/LL */
+}
+
+/**
+ * @brief  Initializes TIM3 (1 us prescaled master) chained into TIM4 (slave
+ * upper 16 bits) for a continuous, wrap-safe 32-bit microsecond hardware
+ * timestamp counter.
+ * @retval None
+ */
+void Board_Timestamp_Init(void) {
+  LL_APB1_GRP1_EnableClock(LL_APB1_GRP1_PERIPH_TIM3);
+  LL_APB1_GRP1_EnableClock(LL_APB1_GRP1_PERIPH_TIM4);
+
+  LL_TIM_DisableCounter(TIM3);
+  LL_TIM_DisableCounter(TIM4);
+
+  /* Configure master TIM3: 170 MHz / 170 = 1 MHz (1 us per tick), 16-bit
+   * free-running */
+  LL_TIM_SetPrescaler(TIM3, (SYSTEM_CORE_CLOCK_HZ / 1000000UL) - 1UL);
+  LL_TIM_SetCounterMode(TIM3, LL_TIM_COUNTERMODE_UP);
+  LL_TIM_SetAutoReload(TIM3, 0xFFFFU);
+  LL_TIM_SetClockDivision(TIM3, LL_TIM_CLOCKDIVISION_DIV1);
+  LL_TIM_SetTriggerOutput(TIM3, LL_TIM_TRGO_RESET);
+  LL_TIM_GenerateEvent_UPDATE(TIM3);
+  LL_TIM_SetCounter(TIM3, 0U);
+  LL_TIM_ClearFlag_UPDATE(TIM3);
+  LL_TIM_SetTriggerOutput(TIM3, LL_TIM_TRGO_UPDATE);
+
+  /* Configure slave TIM4: clocked by TIM3_TRGO (ITR2 on STM32G4) for upper 16
+   * bits */
+  LL_TIM_SetPrescaler(TIM4, 0U);
+  LL_TIM_SetCounterMode(TIM4, LL_TIM_COUNTERMODE_UP);
+  LL_TIM_SetAutoReload(TIM4, 0xFFFFU);
+  LL_TIM_SetClockDivision(TIM4, LL_TIM_CLOCKDIVISION_DIV1);
+  LL_TIM_SetTriggerInput(TIM4, LL_TIM_TS_ITR2);
+  LL_TIM_SetClockSource(TIM4, LL_TIM_CLOCKSOURCE_EXT_MODE1);
+  LL_TIM_GenerateEvent_UPDATE(TIM4);
+  LL_TIM_SetCounter(TIM4, 0U);
+  LL_TIM_ClearFlag_UPDATE(TIM4);
+
+  /* Enable slave first, then master */
+  LL_TIM_EnableCounter(TIM4);
+  LL_TIM_EnableCounter(TIM3);
 }
 
 /**
@@ -607,8 +659,9 @@ void Board_Init_All(void) {
   /* 1. System Clocks */
   Board_SystemClock_Config();
 
-  /* 2. DWT Cycle Counter for high-resolution timing */
+  /* 2. DWT Cycle Counter & Chained 32-bit 1us Hardware Timestamp Timer */
   DWT_Init();
+  Board_Timestamp_Init();
 
   /* 3. GPIO Pin Mappings */
   Board_GPIO_Init();
